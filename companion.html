@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream Companion</title>
+<style>
+  :root { --bg:#10141f; --panel:#181e32; --row:#242c48; --line:#0a0c16; --lime:#7ed648; --pink:#ff4c80; --gold:#ffc438; --red:#e84848; --dim:#9ca6c6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:#fff; font:16px/1.45 system-ui, "Segoe UI", sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:26px; margin:0 0 4px; letter-spacing:.3px; }
+  p.sub { color:var(--dim); margin:0 0 20px; }
+  .card { background:var(--panel); border:3px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
+  .step { display:flex; align-items:center; gap:12px; padding:10px 0; }
+  .step + .step { border-top:1px solid #ffffff14; }
+  .dot { width:16px; height:16px; border-radius:50%; background:#465068; flex:none; }
+  .dot.ok { background:var(--lime); } .dot.wait { background:var(--gold); } .dot.bad { background:var(--red); }
+  .step b { display:block; } .step span { color:var(--dim); font-size:14px; }
+  form { display:flex; gap:10px; }
+  input { flex:1; min-width:0; background:var(--bg); border:2px solid #465068; border-radius:12px; color:#fff; font:700 28px ui-monospace, Consolas, monospace; letter-spacing:6px; text-transform:uppercase; text-align:center; padding:10px; }
+  input:focus { outline:none; border-color:var(--pink); }
+  button { background:var(--lime); border:3px solid var(--line); border-radius:12px; color:#fff; font:800 18px system-ui, sans-serif; padding:0 22px; cursor:pointer; text-shadow:0 1px 0 #0008; }
+  button.ghost { background:#465068; font-size:14px; padding:8px 14px; }
+  #msg { color:var(--gold); min-height:22px; margin:10px 0 0; font-size:14px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td { padding:7px 6px; border-top:1px solid #ffffff14; vertical-align:top; overflow-wrap:anywhere; }
+  td.r { text-align:right; white-space:nowrap; } .ok { color:var(--lime); } .bad { color:var(--red); } .pend { color:var(--dim); }
+  .head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+  .head h2 { font-size:17px; margin:0; }
+  .empty { color:var(--dim); font-size:14px; padding:8px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Stream Companion</h1>
+  <p class="sub">Keep this tab open while you are live. It passes TikTok gifts from TikFinity to your game.</p>
+
+  <div class="card" id="pairCard">
+    <form id="pairForm">
+      <input id="code" maxlength="7" placeholder="CODE" autocomplete="off" aria-label="Six-letter code from the game">
+      <button type="submit">Connect</button>
+    </form>
+    <p id="msg"></p>
+  </div>
+
+  <div class="card">
+    <div class="step"><div class="dot" id="dTik"></div><div><b>TikFinity</b><span id="sTik">Looking for TikFinity on this PC...</span></div></div>
+    <div class="step"><div class="dot" id="dPair"></div><div><b>Game code</b><span id="sPair">Press CONNECT in the game, then type the code above.</span></div></div>
+    <div class="step"><div class="dot" id="dGame"></div><div><b>Game</b><span id="sGame">Waiting for the code.</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="head"><h2>Gifts</h2><button class="ghost" id="forget" type="button">Unpair</button></div>
+    <div class="empty" id="empty">No gifts yet. They appear here with what each one did in the game.</div>
+    <table><tbody id="log"></tbody></table>
+  </div>
+</main>
+
+<script src="normalize.js"></script>
+<script>
+(function () {
+  'use strict';
+  var TIKFINITY = 'ws://localhost:21213/';
+  var RELAY = location.origin;
+  var normalize = GiftNormalizer.create();
+  var store = { get: function () { try { return localStorage.getItem('companionToken'); } catch (e) { return null; } },
+                set: function (v) { try { v ? localStorage.setItem('companionToken', v) : localStorage.removeItem('companionToken'); } catch (e) {} } };
+  var token = store.get(), tikOpen = false, queue = [], rows = new Map(), sending = false, fails = 0;
+  var $ = function (id) { return document.getElementById(id); };
+  function dot(id, state, text, label) { $(id).className = 'dot ' + state; $(label).textContent = text; }
+
+  function refresh() {
+    $('pairCard').style.display = token ? 'none' : '';
+    dot('dPair', token ? 'ok' : 'wait', token ? 'Paired with your game.' : 'Press CONNECT in the game, then type the code above.', 'sPair');
+    if (!token) dot('dGame', '', 'Waiting for the code.', 'sGame');
+  }
+
+  // ---- TikFinity (runs on this PC) ----
+  function connectTikfinity() {
+    var ws;
+    try { ws = new WebSocket(TIKFINITY); } catch (e) { return setTimeout(connectTikfinity, 3000); }
+    ws.onopen = function () { tikOpen = true; dot('dTik', 'ok', 'Connected. Gifts from your LIVE will be passed on.', 'sTik'); };
+    ws.onclose = function () {
+      tikOpen = false;
+      dot('dTik', 'bad', 'Not found. Open TikFinity, turn on its Event API, and allow this page to reach your PC if the browser asks.', 'sTik');
+      setTimeout(connectTikfinity, 3000);
+    };
+    ws.onerror = function () {};
+    ws.onmessage = function (m) {
+      var msg; try { msg = JSON.parse(m.data); } catch (e) { return; }
+      if (!msg || msg.event !== 'gift') return;
+      var ev = normalize(msg.data);
+      if (!ev) return;
+      addRow(ev);
+      if (token && queue.length < 5000) queue.push(ev);
+    };
+  }
+
+  // ---- gift log (text only, never HTML, so a viewer name cannot inject anything) ----
+  function addRow(ev) {
+    $('empty').style.display = 'none';
+    var tr = document.createElement('tr');
+    var a = document.createElement('td'), b = document.createElement('td');
+    a.textContent = ev.nick + ' sent ' + ev.gift + (ev.count > 1 ? ' x' + ev.count : '');
+    b.className = 'r pend'; b.textContent = token ? 'sending' : 'not paired';
+    tr.appendChild(a); tr.appendChild(b);
+    $('log').insertBefore(tr, $('log').firstChild);
+    rows.set(ev.id, b);
+    while ($('log').children.length > 200) $('log').removeChild($('log').lastChild);
+    if (rows.size > 400) rows.delete(rows.keys().next().value);
+  }
+
+  // ---- relay ----
+  function flush() {
+    if (!token || sending) return;
+    sending = true;
+    var batch = queue.splice(0, 200);
+    fetch(RELAY + '/v1/companion/events', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ tikfinity: tikOpen, events: batch })
+    }).then(function (r) {
+      if (r.status === 401) { token = null; store.set(null); queue = []; refresh(); $('msg').textContent = 'The game session ended. Press CONNECT in the game for a new code.'; return null; }
+      if (!r.ok) throw new Error('relay ' + r.status);
+      return r.json();
+    }).then(function (data) {
+      if (!data) return;
+      fails = 0;
+      dot('dGame', data.game.online ? 'ok' : 'wait', data.game.online ? 'Online. Gifts are reaching the game.' : 'The game is not answering. Is the server still running?', 'sGame');
+      (data.results || []).forEach(function (res) {
+        var cell = rows.get(res.id);
+        if (cell) { cell.className = 'r ' + (res.ok ? 'ok' : 'bad'); cell.textContent = res.result || (res.ok ? 'done' : 'failed'); }
+      });
+    }).catch(function () {
+      fails++;
+      queue = batch.concat(queue);                       // nothing is lost; the relay drops repeats by id
+      dot('dGame', 'bad', 'Cannot reach the relay. Retrying...', 'sGame');
+    }).finally(function () { sending = false; });
+  }
+  setInterval(function () { if (queue.length) flush(); }, 250);
+  setInterval(flush, 4000);                              // heartbeat + picks up results
+
+  $('pairForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var code = $('code').value.replace(/[^a-z0-9]/gi, '').toUpperCase();
+    if (code.length !== 6) { $('msg').textContent = 'The code is 6 letters and numbers.'; return; }
+    $('msg').textContent = 'Connecting...';
+    fetch(RELAY + '/v1/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: code }) })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (r) {
+        if (!r.ok) { $('msg').textContent = r.j.error || 'That did not work.'; return; }
+        token = r.j.companionToken; store.set(token); $('msg').textContent = ''; refresh(); flush();
+      }).catch(function () { $('msg').textContent = 'Cannot reach the relay. Check your internet connection.'; });
+  });
+  $('forget').addEventListener('click', function () { token = null; store.set(null); queue = []; refresh(); });
+
+  refresh(); connectTikfinity(); flush();
+})();
+</script>
+</body>
+</html>
