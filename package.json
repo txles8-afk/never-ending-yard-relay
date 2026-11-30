@@ -1,0 +1,9 @@
+{
+  "name": "never-ending-yard-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Relay between TikFinity and the Roblox game Never Ending Yard. No dependencies.",
+  "main": "server.js",
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node server.js" }
+}
