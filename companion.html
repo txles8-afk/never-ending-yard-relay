@@ -93,15 +93,18 @@
       if (!msg) return;
       if (msg.event !== 'gift') {
         var sev = social.take(msg.event, msg.data);   // follows and shares go now; likes are added up
-        if (sev) { addRow(sev); if (token && queue.length < 5000) queue.push(sev); }
+        if (sev) { addRow(sev); if (token && queue.length < 5000) { queue.push(sev); kick(); } }
         return;
       }
       var ev = normalize(msg.data);
       if (!ev) return;
       addRow(ev);
-      if (token && queue.length < 5000) queue.push(ev);
+      if (token && queue.length < 5000) { queue.push(ev); kick(); }
     };
   }
+  // send now: straight from the TikFinity message, not on a timer (browsers slow timers right down in a tab you
+  // aren't looking at, which is exactly where this page sits while you stream)
+  function kick() { if (!sending) flush(); }
 
   // ---- gift log (text only, never HTML, so a viewer name cannot inject anything) ----
   function addRow(ev) {
@@ -122,6 +125,7 @@
   function flush() {
     if (!token || sending) return;
     sending = true;
+    var sentOk = false;
     var batch = queue.splice(0, 200);
     fetch(RELAY + '/v1/companion/events', {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
@@ -132,7 +136,7 @@
       return r.json();
     }).then(function (data) {
       if (!data) return;
-      fails = 0;
+      fails = 0; sentOk = true;
       dot('dGame', data.game.online ? 'ok' : 'wait', data.game.online ? 'Online. Gifts are reaching the game.' : 'The game is not answering. Is the server still running?', 'sGame');
       (data.results || []).forEach(function (res) {
         var cell = rows.get(res.id);
@@ -142,15 +146,30 @@
       fails++;
       queue = batch.concat(queue);                       // nothing is lost; the relay drops repeats by id
       dot('dGame', 'bad', 'Cannot reach the relay. Retrying...', 'sGame');
-    }).finally(function () { sending = false; });
+    }).finally(function () {
+      sending = false;
+      if (sentOk && queue.length) flush();               // gifts that came in while this one was on its way go at once
+    });
   }
-  setInterval(function () { if (queue.length) flush(); }, 250);
-  // the likes counted in the last 2 s go as one event
-  setInterval(function () {
-    var lev = social.likesEvent();
-    if (lev && token && queue.length < 5000) { addRow(lev); queue.push(lev); }
-  }, 2000);
-  setInterval(flush, 4000);                              // heartbeat + picks up results
+  // The clock for retries, likes and the heartbeat runs in a Web Worker: a background tab's own timers can be slowed
+  // to once a minute, a worker's are not. Falls back to a normal timer if the browser refuses the worker.
+  function every250(fn) {
+    try {
+      var src = 'setInterval(function () { postMessage(0); }, 250);';
+      var w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      w.onmessage = fn;
+    } catch (e) { setInterval(fn, 250); }
+  }
+  var ticks = 0;
+  every250(function () {
+    ticks++;
+    if (queue.length) flush();                           // retries after an error
+    if (ticks % 8 === 0) {                               // the likes counted in the last 2 s go as one event
+      var lev = social.likesEvent();
+      if (lev && token && queue.length < 5000) { addRow(lev); queue.push(lev); kick(); }
+    }
+    if (ticks % 16 === 0) flush();                       // heartbeat every 4 s + picks up results
+  });
 
   $('pairForm').addEventListener('submit', function (e) {
     e.preventDefault();
