@@ -64,6 +64,7 @@
   var TIKFINITY = 'ws://localhost:21213/';
   var RELAY = location.origin;
   var normalize = GiftNormalizer.create();
+  var social = GiftNormalizer.createSocial();   // likes / follows / shares
   var store = { get: function () { try { return localStorage.getItem('companionToken'); } catch (e) { return null; } },
                 set: function (v) { try { v ? localStorage.setItem('companionToken', v) : localStorage.removeItem('companionToken'); } catch (e) {} } };
   var token = store.get(), tikOpen = false, queue = [], rows = new Map(), sending = false, fails = 0;
@@ -89,7 +90,12 @@
     ws.onerror = function () {};
     ws.onmessage = function (m) {
       var msg; try { msg = JSON.parse(m.data); } catch (e) { return; }
-      if (!msg || msg.event !== 'gift') return;
+      if (!msg) return;
+      if (msg.event !== 'gift') {
+        var sev = social.take(msg.event, msg.data);   // follows and shares go now; likes are added up
+        if (sev) { addRow(sev); if (token && queue.length < 5000) queue.push(sev); }
+        return;
+      }
       var ev = normalize(msg.data);
       if (!ev) return;
       addRow(ev);
@@ -102,7 +108,8 @@
     $('empty').style.display = 'none';
     var tr = document.createElement('tr');
     var a = document.createElement('td'), b = document.createElement('td');
-    a.textContent = ev.nick + ' sent ' + ev.gift + (ev.count > 1 ? ' x' + ev.count : '');
+    a.textContent = ev.gift === '#likes' ? (ev.count + ' likes') : ev.gift === '#follow' ? (ev.nick + ' followed')
+      : ev.gift === '#share' ? (ev.nick + ' shared the LIVE') : (ev.nick + ' sent ' + ev.gift + (ev.count > 1 ? ' x' + ev.count : ''));
     b.className = 'r pend'; b.textContent = token ? 'sending' : 'not paired';
     tr.appendChild(a); tr.appendChild(b);
     $('log').insertBefore(tr, $('log').firstChild);
@@ -138,6 +145,11 @@
     }).finally(function () { sending = false; });
   }
   setInterval(function () { if (queue.length) flush(); }, 250);
+  // the likes counted in the last 2 s go as one event
+  setInterval(function () {
+    var lev = social.likesEvent();
+    if (lev && token && queue.length < 5000) { addRow(lev); queue.push(lev); }
+  }, 2000);
   setInterval(flush, 4000);                              // heartbeat + picks up results
 
   $('pairForm').addEventListener('submit', function (e) {
